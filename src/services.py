@@ -1,8 +1,4 @@
-"""Дано: атомарный create_order уровня вашего ДЗ.
-Одна транзакция, откат при сбое — против СБОЯ он корректен.
-Против КОНКУРЕНЦИИ — нет. Это вы и исследуете. Правите только этот файл.
-"""
-from sqlalchemy import select, update
+from sqlalchemy import update
 from models import User, Product, Order
 
 class OutOfStockError(Exception): pass
@@ -16,11 +12,23 @@ def create_order(session, user_id, product_id):
         product = session.get(Product, product_id)
         if product is None:
             raise LookupError("Товар не найден")
-        price = product.price
-        if product.stock <= 0:
+
+        reserved = session.execute(
+            update(Product)
+            .where(Product.id == product_id, Product.stock > 0)
+            .values(stock=Product.stock - 1)
+            .returning(Product.id)
+        ).scalar_one_or_none()
+        if reserved is None:
             raise OutOfStockError("Товара нет в наличии")
-        if user.balance < price:
+
+        paid = session.execute(
+            update(User)
+            .where(User.id == user_id, User.balance >= product.price)
+            .values(balance=User.balance - product.price)
+            .returning(User.id)
+        ).scalar_one_or_none()
+        if paid is None:
             raise InsufficientFundsError("Недостаточно средств")
-        user.balance -= price
-        product.stock -= 1
-        session.add(Order(user_id=user_id, product_id=product_id, amount=price))
+
+        session.add(Order(user_id=user_id, product_id=product_id, amount=product.price))
